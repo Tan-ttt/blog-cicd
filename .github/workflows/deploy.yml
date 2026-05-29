@@ -1,0 +1,109 @@
+name: Blog CI/CD Pipeline
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  REGISTRY: ${{ secrets.ALIYUN_REGISTRY }}
+  NAMESPACE: ${{ secrets.ALIYUN_NAMESPACE }}
+  IMAGE_TAG: ${{ github.sha }}        # 用commit hash作为镜像版本号
+
+jobs:
+  # ========== JOB1: 构建并推送镜像 ==========
+  build-and-push:
+    name: 构建Docker镜像
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 登录阿里云容器镜像服务
+        run: |
+          docker login \
+            --username=${{ secrets.ALIYUN_USERNAME }} \
+            --password=${{ secrets.ALIYUN_PASSWORD }} \
+            ${{ env.REGISTRY }}
+
+      - name: 构建Nginx镜像
+        run: |
+          docker build \
+            -t ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-nginx:${{ env.IMAGE_TAG }} \
+            -t ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-nginx:latest \
+            ./nginx
+
+      - name: 构建Tomcat镜像
+        run: |
+          docker build \
+            -t ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-tomcat:${{ env.IMAGE_TAG }} \
+            -t ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-tomcat:latest \
+            ./tomcat
+
+      - name: 推送所有镜像
+        run: |
+          docker push ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-nginx:${{ env.IMAGE_TAG }}
+          docker push ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-nginx:latest
+          docker push ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-tomcat:${{ env.IMAGE_TAG }}
+          docker push ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-tomcat:latest
+
+      - name: 输出镜像信息
+        run: |
+          echo "✅ 镜像构建完成"
+          echo "版本Tag: ${{ env.IMAGE_TAG }}"
+
+  # ========== JOB2: 部署到ECS ==========
+  deploy:
+    name: 部署到ECS
+    runs-on: ubuntu-latest
+    needs: build-and-push        # 依赖上一个Job成功
+    if: github.ref == 'refs/heads/main'   # 只有main分支才部署
+
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: SSH部署到ECS
+        uses: appleboy/ssh-action@v1.0.0
+        with:
+          host: ${{ secrets.ECS_HOST }}
+          username: ${{ secrets.ECS_USERNAME }}
+          key: ${{ secrets.ECS_SSH_KEY }}
+          script: |
+            # 登录ACR
+            docker login \
+              --username=${{ secrets.ALIYUN_USERNAME }} \
+              --password=${{ secrets.ALIYUN_PASSWORD }} \
+              ${{ secrets.ALIYUN_REGISTRY }}
+
+            # 拉取最新镜像
+            docker pull ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-nginx:latest
+            docker pull ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-tomcat:latest
+
+            # 进入项目目录，滚动更新
+            cd ~/blog-cicd
+            docker-compose pull
+            docker-compose up -d --no-deps nginx tomcat
+
+            # 等待服务就绪
+            sleep 10
+
+            # 健康检查
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost/health)
+            if [ "$STATUS" = "200" ]; then
+              echo "✅ 部署成功，服务健康"
+            else
+              echo "❌ 健康检查失败，HTTP状态码: $STATUS"
+              exit 1
+            fi
+
+      - name: 部署结果通知
+        if: always()
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            echo "🎉 部署成功！版本: ${{ env.IMAGE_TAG }}"
+          else
+            echo "💥 部署失败，请检查日志"
+          fi

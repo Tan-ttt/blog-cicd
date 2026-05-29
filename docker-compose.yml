@@ -1,0 +1,57 @@
+version: '3.8'
+
+services:
+  mysql:
+    build: ./mysql
+    container_name: blog-mysql
+    restart: always
+    environment:
+      MYSQL_ROOT_PASSWORD: Blog@123456
+      MYSQL_DATABASE: blogdb
+      MYSQL_USER: bloguser
+      MYSQL_PASSWORD: Blog@123456
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./mysql/init:/docker-entrypoint-initdb.d
+    networks:
+      - blog-net
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pBlog@123456"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  tomcat:
+    build: ./tomcat
+    container_name: blog-tomcat
+    restart: always
+    environment:
+      JAVA_OPTS: "-Xms256m -Xmx512m"
+      DB_HOST: mysql          # 通过环境变量注入数据库地址
+      DB_PORT: 3306
+      DB_NAME: blogdb
+      DB_USER: bloguser
+      DB_PASS: Blog@123456
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - blog-net
+
+  nginx:
+    build: ./nginx
+    container_name: blog-nginx
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - tomcat
+    networks:
+      - blog-net
+
+volumes:
+  mysql_data:
+
+networks:
+  blog-net:
+    driver: bridge
