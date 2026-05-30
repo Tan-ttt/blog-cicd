@@ -65,39 +65,29 @@ jobs:
       - name: 拉取代码
         uses: actions/checkout@v4
 
-      - name: SSH部署到ECS
+      - name: SSH部署到k3s
         uses: appleboy/ssh-action@v1.0.0
         with:
           host: ${{ secrets.ECS_HOST }}
           username: ${{ secrets.ECS_USERNAME }}
           key: ${{ secrets.ECS_SSH_KEY }}
           script: |
-            # 登录ACR
-            docker login \
-              --username=${{ secrets.ALIYUN_USERNAME }} \
-              --password=${{ secrets.ALIYUN_PASSWORD }} \
-              ${{ secrets.ALIYUN_REGISTRY }}
-
-            # 拉取最新镜像
-            docker pull ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-nginx:latest
-            docker pull ${{ env.REGISTRY }}/${{ env.NAMESPACE }}/blog-tomcat:latest
-
-            # 进入项目目录，滚动更新
             cd ~/blog-cicd
-            docker-compose pull
-            docker-compose up -d --no-deps nginx tomcat
 
-            # 等待服务就绪
-            sleep 10
+            # 更新镜像tag
+            sed -i "s|blog-tomcat:latest|blog-tomcat:${{ env.IMAGE_TAG }}|g" k8s/tomcat.yml
+            sed -i "s|blog-nginx:latest|blog-nginx:${{ env.IMAGE_TAG }}|g" k8s/nginx.yml
 
-            # 健康检查
-            STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost/health)
-            if [ "$STATUS" = "200" ]; then
-              echo "✅ 部署成功，服务健康"
-            else
-              echo "❌ 健康检查失败，HTTP状态码: $STATUS"
-              exit 1
-            fi
+            # 滚动更新（零停机）
+            kubectl apply -f k8s/
+            kubectl rollout restart deployment/tomcat -n blog
+            kubectl rollout restart deployment/nginx -n blog
+
+            # 等待滚动更新完成
+            kubectl rollout status deployment/tomcat -n blog --timeout=120s
+            kubectl rollout status deployment/nginx -n blog --timeout=60s
+
+            echo "✅ K3s部署完成"
 
       - name: 部署结果通知
         if: always()

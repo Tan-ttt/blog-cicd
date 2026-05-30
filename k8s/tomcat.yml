@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tomcat
+  namespace: blog
+spec:
+  replicas: 2                 # 跑2个副本，模拟高可用
+  selector:
+    matchLabels:
+      app: tomcat
+  template:
+    metadata:
+      labels:
+        app: tomcat
+    spec:
+      imagePullSecrets:
+        - name: acr-secret
+      containers:
+        - name: tomcat
+          image: crpi-b13yv1crhpcu2bas.cn-guangzhou.personal.cr.aliyuncs.com/blog-namespace/blog-tomcat:latest
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: blog-config
+          env:
+            - name: DB_USER
+              value: "bloguser"
+            - name: DB_PASS
+              value: "Blog@123456"
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "250m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+          # 就绪探针：Tomcat完全启动后才接收流量
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          # 存活探针：挂了自动重启
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            initialDelaySeconds: 60
+            periodSeconds: 20
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tomcat-service
+  namespace: blog
+spec:
+  selector:
+    app: tomcat
+  ports:
+    - port: 8080
+      targetPort: 8080
+  type: ClusterIP
